@@ -1,6 +1,10 @@
-import { useRef } from 'react';
-import { Volume2, X } from 'lucide-react';
-import { SpeechController } from '../lib/speechEngine';
+import { useMemo, useRef, useState } from 'react';
+import { RotateCcw, Volume2, X } from 'lucide-react';
+import {
+  getCuratedVoices,
+  isNoveltyVoice,
+  SpeechController,
+} from '../lib/speechEngine';
 import type {
   CharacterStats,
   CharacterVoiceConfig,
@@ -19,6 +23,7 @@ interface VoicesSettingsDrawerProps {
     character: string,
     patch: Partial<CharacterVoiceConfig>
   ) => void;
+  onResetVoices: () => void;
   onUpdatePrefs: (patch: Partial<RehearsalPrefs>) => void;
 }
 
@@ -31,9 +36,30 @@ export function VoicesSettingsDrawer({
   prefs,
   onClose,
   onUpdateVoiceConfig,
+  onResetVoices,
   onUpdatePrefs,
 }: VoicesSettingsDrawerProps) {
   const previewControllerRef = useRef<SpeechController | null>(null);
+  const [testNotice, setTestNotice] = useState<string | null>(null);
+
+  const { recommendedVoices, otherVoices } = useMemo(() => {
+    const sorted = getCuratedVoices(voices);
+    const recommended: SpeechSynthesisVoice[] = [];
+    const other: SpeechSynthesisVoice[] = [];
+
+    for (const v of sorted) {
+      if (
+        (v.lang ?? '').toLowerCase().startsWith('en') &&
+        v.localService !== false &&
+        !isNoveltyVoice(v)
+      ) {
+        recommended.push(v);
+      } else {
+        other.push(v);
+      }
+    }
+    return { recommendedVoices: recommended, otherVoices: other };
+  }, [voices]);
 
   if (!isOpen) return null;
 
@@ -44,14 +70,22 @@ export function VoicesSettingsDrawer({
     return previewControllerRef.current;
   };
 
+  const handleClose = () => {
+    previewControllerRef.current?.cancel();
+    setTestNotice(null);
+    onClose();
+  };
+
   const handleTestVoice = (charName: string) => {
     const cfg = voiceConfigs[charName];
+    setTestNotice(null);
     void getPreviewController().speak(
       `This is ${charName.toLowerCase()} testing cue playback.`,
       {
         voiceURI: cfg?.voiceURI,
         pitch: cfg?.pitch ?? 1,
         rate: (cfg?.rate ?? 1) * prefs.globalRate,
+        onNotice: setTestNotice,
       }
     );
   };
@@ -61,8 +95,7 @@ export function VoicesSettingsDrawer({
       className="overlay-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          previewControllerRef.current?.cancel();
-          onClose();
+          handleClose();
         }
       }}
     >
@@ -81,10 +114,7 @@ export function VoicesSettingsDrawer({
             id="close-voices-drawer-btn"
             type="button"
             className="btn btn-icon btn-ghost"
-            onClick={() => {
-              previewControllerRef.current?.cancel();
-              onClose();
-            }}
+            onClick={handleClose}
             aria-label="Close voices and settings"
           >
             <X size={18} />
@@ -93,13 +123,56 @@ export function VoicesSettingsDrawer({
 
         <div className="panel-body">
           <div>
-            <h3 className="section-heading">Character Voices</h3>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 10,
+              }}
+            >
+              <h3 className="section-heading" style={{ margin: 0 }}>
+                Character Voices
+              </h3>
+              <button
+                id="reset-voices-btn"
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                  previewControllerRef.current?.cancel();
+                  setTestNotice(null);
+                  onResetVoices();
+                }}
+                title="Reset character voices to recommended defaults"
+              >
+                <RotateCcw size={13} />
+                <span>Reset Voices</span>
+              </button>
+            </div>
+
             {voices.length === 0 && (
-              <p className="empty-hint" style={{ padding: '6px 0 12px', textAlign: 'left' }}>
-                No system speech voices detected in this browser environment.
-                Timed cue-stepping still works automatically during rehearsal.
+              <p
+                className="empty-hint"
+                style={{ padding: '4px 0 10px', textAlign: 'left' }}
+              >
+                System Default Voice will be used automatically when you press
+                Rehearse or Test. (Your browser has not exposed individual
+                voice names yet.)
               </p>
             )}
+
+            {testNotice && (
+              <div
+                id="voice-test-notice"
+                className="error-banner"
+                role="status"
+                style={{ marginBottom: 10 }}
+              >
+                {testNotice}
+              </div>
+            )}
+
             <div className="sidebar-list" style={{ gap: 10 }}>
               {characters.map((char) => {
                 const cfg = voiceConfigs[char.name] ?? {
@@ -134,26 +207,38 @@ export function VoicesSettingsDrawer({
                       </button>
                     </div>
 
-                    {voices.length > 0 && (
-                      <select
-                        id={`voice-select-${char.name}`}
-                        className="select-control"
-                        style={{ maxWidth: '100%' }}
-                        value={cfg.voiceURI}
-                        onChange={(e) =>
-                          onUpdateVoiceConfig(char.name, {
-                            voiceURI: e.target.value,
-                          })
-                        }
-                        aria-label={`Voice for ${char.name}`}
-                      >
-                        {voices.map((v) => (
-                          <option key={v.voiceURI} value={v.voiceURI}>
-                            {v.name} ({v.lang})
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <select
+                      id={`voice-select-${char.name}`}
+                      className="select-control"
+                      style={{ maxWidth: '100%' }}
+                      value={cfg.voiceURI}
+                      onChange={(e) =>
+                        onUpdateVoiceConfig(char.name, {
+                          voiceURI: e.target.value,
+                        })
+                      }
+                      aria-label={`Voice for ${char.name}`}
+                    >
+                      <option value="">System Default Voice</option>
+                      {recommendedVoices.length > 0 && (
+                        <optgroup label="Recommended Local Voices">
+                          {recommendedVoices.map((v) => (
+                            <option key={v.voiceURI} value={v.voiceURI}>
+                              {v.name} ({v.lang})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherVoices.length > 0 && (
+                        <optgroup label="Other Voices">
+                          {otherVoices.map((v) => (
+                            <option key={v.voiceURI} value={v.voiceURI}>
+                              {v.name} ({v.lang})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
 
                     <div className="voice-sliders">
                       <label className="slider-field">

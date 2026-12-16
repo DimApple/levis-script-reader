@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SpeechController } from '../lib/speechEngine';
 import type {
+  RehearsalPrefs,
   ScriptBlock,
   ScriptDocument,
   ScriptWorkspaceState,
@@ -15,6 +16,38 @@ interface UseRehearsalEngineParams {
   isOverlayOpen: boolean;
   onCycleHideMode: () => void;
   onToggleBookmark: (blockIndex: number) => void;
+  onRefreshVoices?: () => void;
+}
+
+function computeRehearsableIndices(
+  blocks: ScriptBlock[],
+  prefs: RehearsalPrefs,
+  selectedCharacter: string | null,
+  filterSceneId: string | null
+): number[] {
+  const indices: number[] = [];
+
+  for (const block of blocks) {
+    if (filterSceneId && block.sceneId !== filterSceneId) {
+      continue;
+    }
+
+    if (block.type === 'dialogue') {
+      indices.push(block.index);
+    } else if (block.type === 'action' && prefs.readActionLines) {
+      indices.push(block.index);
+    } else if (block.type === 'scene_heading' && prefs.readSceneHeadings) {
+      indices.push(block.index);
+    } else if (
+      block.type === 'parenthetical' &&
+      prefs.readParentheticals &&
+      (!selectedCharacter || block.character !== selectedCharacter)
+    ) {
+      indices.push(block.index);
+    }
+  }
+
+  return indices;
 }
 
 export function useRehearsalEngine({
@@ -24,10 +57,12 @@ export function useRehearsalEngine({
   isOverlayOpen,
   onCycleHideMode,
   onToggleBookmark,
+  onRefreshVoices,
 }: UseRehearsalEngineParams) {
   const [status, setStatus] = useState<RehearsalStatus>('idle');
   const [activeBlockIndex, setActiveBlockIndex] = useState<number | null>(null);
   const [isPeeking, setIsPeeking] = useState(false);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
   const controllerRef = useRef<SpeechController | null>(null);
   const sessionTokenRef = useRef(0);
@@ -40,43 +75,33 @@ export function useRehearsalEngine({
     return controllerRef.current;
   }, []);
 
-  const rehearsableIndices = useMemo(() => {
-    const { prefs } = workspace;
-    const indices: number[] = [];
-
-    for (const block of script.blocks) {
-      if (sceneFilterId && block.sceneId !== sceneFilterId) {
-        continue;
-      }
-
-      if (block.type === 'dialogue') {
-        indices.push(block.index);
-      } else if (block.type === 'action' && prefs.readActionLines) {
-        indices.push(block.index);
-      } else if (block.type === 'scene_heading' && prefs.readSceneHeadings) {
-        indices.push(block.index);
-      } else if (
-        block.type === 'parenthetical' &&
-        prefs.readParentheticals &&
-        (!workspace.selectedCharacter ||
-          block.character !== workspace.selectedCharacter)
-      ) {
-        indices.push(block.index);
-      }
-    }
-
-    return indices;
-  }, [script.blocks, sceneFilterId, workspace]);
+  const rehearsableIndices = useMemo(
+    () =>
+      computeRehearsableIndices(
+        script.blocks,
+        workspace.prefs,
+        workspace.selectedCharacter,
+        sceneFilterId
+      ),
+    [
+      script.blocks,
+      workspace.prefs,
+      workspace.selectedCharacter,
+      sceneFilterId,
+    ]
+  );
 
   const scriptRef = useRef(script);
   const workspaceRef = useRef(workspace);
   const rehearsableRef = useRef(rehearsableIndices);
+  const onRefreshVoicesRef = useRef(onRefreshVoices);
 
   useEffect(() => {
     scriptRef.current = script;
     workspaceRef.current = workspace;
     rehearsableRef.current = rehearsableIndices;
-  }, [rehearsableIndices, script, workspace]);
+    onRefreshVoicesRef.current = onRefreshVoices;
+  }, [onRefreshVoices, rehearsableIndices, script, workspace]);
 
   const clearAutoAdvance = useCallback(() => {
     if (autoAdvanceTimerRef.current !== null) {
@@ -106,6 +131,7 @@ export function useRehearsalEngine({
     setStatus('idle');
     setActiveBlockIndex(null);
     setIsPeeking(false);
+    setAudioNotice(null);
   }, [clearAutoAdvance]);
 
   // Cancel speech cleanly on script switch or unmount
@@ -177,6 +203,11 @@ export function useRehearsalEngine({
         voiceURI: voiceCfg?.voiceURI,
         pitch: voiceCfg?.pitch ?? 1,
         rate: (voiceCfg?.rate ?? 1) * currentWorkspace.prefs.globalRate,
+        onNotice: (notice) => {
+          if (sessionToken === sessionTokenRef.current) {
+            setAudioNotice(notice);
+          }
+        },
       });
 
       if (outcome === 'cancelled' || sessionToken !== sessionTokenRef.current) {
@@ -201,8 +232,23 @@ export function useRehearsalEngine({
   }, [processBlockAt]);
 
   const start = useCallback(
-    (fromBlockIndex = 0) => {
-      const list = rehearsableRef.current;
+    (fromBlockIndex = 0, overrideSceneId?: string | null) => {
+      onRefreshVoicesRef.current?.();
+
+      const list =
+        overrideSceneId !== undefined
+          ? computeRehearsableIndices(
+              scriptRef.current.blocks,
+              workspaceRef.current.prefs,
+              workspaceRef.current.selectedCharacter,
+              overrideSceneId
+            )
+          : rehearsableRef.current;
+
+      if (overrideSceneId !== undefined) {
+        rehearsableRef.current = list;
+      }
+
       if (list.length === 0) return;
 
       const targetIndex =
@@ -291,6 +337,7 @@ export function useRehearsalEngine({
     const block = scriptRef.current.blocks[activeBlockIndex];
     if (!block) return;
 
+    onRefreshVoicesRef.current?.();
     clearAutoAdvance();
     const voiceCfg = block.character
       ? workspaceRef.current.voiceConfigs[block.character]
@@ -300,6 +347,7 @@ export function useRehearsalEngine({
       voiceURI: voiceCfg?.voiceURI,
       pitch: voiceCfg?.pitch ?? 1,
       rate: (voiceCfg?.rate ?? 1) * workspaceRef.current.prefs.globalRate,
+      onNotice: setAudioNotice,
     });
   }, [activeBlockIndex, clearAutoAdvance, getController]);
 
@@ -389,6 +437,7 @@ export function useRehearsalEngine({
     status,
     activeBlockIndex,
     isPeeking,
+    audioNotice,
     rehearsableCount: rehearsableIndices.length,
     start,
     stop,

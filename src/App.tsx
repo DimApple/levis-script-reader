@@ -8,6 +8,7 @@ import { VoicesSettingsDrawer } from './components/VoicesSettingsDrawer';
 import { useRehearsalEngine } from './hooks/useRehearsalEngine';
 import {
   buildDefaultVoiceAssignments,
+  getAvailableVoices,
   loadVoices,
   subscribeVoices,
 } from './lib/speechEngine';
@@ -215,6 +216,14 @@ export function App() {
     };
   }, [activeWorkspace, effectiveVoiceConfigs, fallbackScript]);
 
+  const refreshVoicesIfNeeded = useCallback(() => {
+    if (voices.length > 0) return;
+    const latest = getAvailableVoices();
+    if (latest.length > 0) {
+      setVoices(latest);
+    }
+  }, [voices.length]);
+
   const engine = useRehearsalEngine({
     script: fallbackScript,
     workspace: fallbackWorkspace,
@@ -222,6 +231,7 @@ export function App() {
     isOverlayOpen: isVoicesOpen || isImportOpen,
     onCycleHideMode: handleCycleHideMode,
     onToggleBookmark: handleToggleBookmark,
+    onRefreshVoices: refreshVoicesIfNeeded,
   });
 
   // Close overlays with Escape
@@ -293,9 +303,7 @@ export function App() {
     if (!scene) return;
     setSceneFilterId(sceneId);
     setFocusedSceneId(sceneId);
-    window.setTimeout(() => {
-      engine.start(scene.startBlockIndex);
-    }, 0);
+    engine.start(scene.startBlockIndex, sceneId);
   };
 
   const handleSaveNote = (blockIndex: number, text: string) => {
@@ -361,6 +369,14 @@ export function App() {
     });
   };
 
+  const handleResetVoices = () => {
+    if (!activeScript) return;
+    mutateWorkspace(activeScript.id, (ws) => ({
+      ...ws,
+      voiceConfigs: {},
+    }));
+  };
+
   const handleUpdatePrefs = (patch: Partial<RehearsalPrefs>) => {
     if (!activeScript) return;
     mutateWorkspace(activeScript.id, (ws) => ({
@@ -414,7 +430,10 @@ export function App() {
             hideMode: mode,
           }))
         }
-        onOpenVoicesDrawer={() => setIsVoicesOpen(true)}
+        onOpenVoicesDrawer={() => {
+          refreshVoicesIfNeeded();
+          setIsVoicesOpen(true);
+        }}
         onToggleTheme={() =>
           setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
         }
@@ -474,6 +493,7 @@ export function App() {
         selectedCharacter={activeWorkspace.selectedCharacter}
         hideMode={activeWorkspace.hideMode}
         isPeeking={engine.isPeeking}
+        audioNotice={engine.audioNotice}
         globalRate={activeWorkspace.prefs.globalRate}
         filteredScene={filteredScene}
         onTogglePlayPause={engine.togglePlayPause}
@@ -495,6 +515,7 @@ export function App() {
         prefs={activeWorkspace.prefs}
         onClose={() => setIsVoicesOpen(false)}
         onUpdateVoiceConfig={handleUpdateVoiceConfig}
+        onResetVoices={handleResetVoices}
         onUpdatePrefs={handleUpdatePrefs}
       />
 

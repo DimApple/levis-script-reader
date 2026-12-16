@@ -18,6 +18,7 @@ interface RehearsalDockProps {
   selectedCharacter: string | null;
   hideMode: HideMode;
   isPeeking: boolean;
+  audioNotice?: string | null;
   globalRate: number;
   filteredScene: Scene | null;
   onTogglePlayPause: () => void;
@@ -36,6 +37,7 @@ export function RehearsalDock({
   selectedCharacter,
   hideMode,
   isPeeking,
+  audioNotice,
   globalRate,
   filteredScene,
   onTogglePlayPause,
@@ -65,15 +67,17 @@ export function RehearsalDock({
     primaryLabel = activeBlock?.character
       ? `Speaking: ${activeBlock.character}`
       : 'Reading Direction';
-    subLabel = 'Partner cue playing';
+    subLabel = audioNotice || 'Partner cue playing';
   } else if (status === 'waiting_for_user') {
     primaryLabel = `Your Line: ${selectedCharacter ?? 'Cue'}`;
-    subLabel = 'Press Space or Next when ready';
+    subLabel = audioNotice || 'Press Space or Next when ready';
   } else if (status === 'paused') {
     primaryLabel = 'Paused';
     subLabel = activeBlock?.character
       ? `Stopped on ${activeBlock.character}`
       : 'Press Space to resume';
+  } else if (audioNotice) {
+    subLabel = audioNotice;
   }
 
   return (

@@ -4,9 +4,62 @@ export interface SpeakOptions {
   voiceURI?: string;
   pitch?: number;
   rate?: number;
+  onNotice?: (notice: string | null) => void;
 }
 
 export type SpeakOutcome = 'completed' | 'cancelled';
+
+const NOVELTY_VOICE_NAMES = new Set([
+  'albert',
+  'bad news',
+  'bahh',
+  'bells',
+  'boing',
+  'bubbles',
+  'cellos',
+  'eddy',
+  'flo',
+  'good news',
+  'grandma',
+  'grandpa',
+  'jester',
+  'junior',
+  'kathy',
+  'organ',
+  'reed',
+  'rocko',
+  'sandy',
+  'shelley',
+  'superstar',
+  'trinoids',
+  'whisper',
+  'wobble',
+  'zarvox',
+]);
+
+const NATURAL_VOICE_NAMES = [
+  'samantha',
+  'daniel',
+  'alex',
+  'karen',
+  'moira',
+  'tessa',
+  'aaron',
+  'nicky',
+  'ava',
+  'allison',
+  'susan',
+  'tom',
+  'serena',
+  'oliver',
+  'microsoft aria',
+  'microsoft guy',
+  'microsoft jenny',
+  'microsoft david',
+  'microsoft zira',
+];
+
+const PITCH_OFFSETS = [1.0, 0.96, 1.05, 0.92, 1.09, 0.98];
 
 export function isSpeechSupported(): boolean {
   return (
@@ -59,38 +112,82 @@ export function subscribeVoices(
   const handler = () => listener(getAvailableVoices());
   try {
     window.speechSynthesis.addEventListener('voiceschanged', handler);
-    return () => window.speechSynthesis.removeEventListener('voiceschanged', handler);
+    return () =>
+      window.speechSynthesis.removeEventListener('voiceschanged', handler);
   } catch {
     return () => {};
   }
 }
 
-const PITCH_OFFSETS = [1.0, 0.94, 1.07, 0.88, 1.13, 0.97];
+export function isNoveltyVoice(voice: SpeechSynthesisVoice): boolean {
+  const rawName = (voice.name ?? '').toLowerCase();
+  const baseName = rawName.split('(')[0].trim();
+  return NOVELTY_VOICE_NAMES.has(baseName) || NOVELTY_VOICE_NAMES.has(rawName);
+}
+
+function voiceScore(voice: SpeechSynthesisVoice): number {
+  let score = 0;
+  const lang = (voice.lang ?? '').toLowerCase();
+  const name = (voice.name ?? '').toLowerCase();
+
+  if (lang.startsWith('en')) score += 100;
+  if (voice.localService !== false) score += 50;
+  if (voice.default) score += 25;
+  if (!isNoveltyVoice(voice)) score += 40;
+
+  const naturalIdx = NATURAL_VOICE_NAMES.findIndex((n) => name.includes(n));
+  if (naturalIdx !== -1) {
+    score += 30 - Math.min(20, naturalIdx);
+  }
+
+  return score;
+}
+
+export function getCuratedVoices(
+  voices: SpeechSynthesisVoice[]
+): SpeechSynthesisVoice[] {
+  return [...voices].sort((a, b) => {
+    const diff = voiceScore(b) - voiceScore(a);
+    if (diff !== 0) return diff;
+    return (a.name ?? '').localeCompare(b.name ?? '');
+  });
+}
 
 export function buildDefaultVoiceAssignments(
   characters: CharacterStats[],
   voices: SpeechSynthesisVoice[],
   existing: Record<string, CharacterVoiceConfig> = {}
 ): Record<string, CharacterVoiceConfig> {
-  const englishVoices = voices.filter((v) =>
-    v.lang.toLowerCase().startsWith('en')
+  const reliableLocalEnglish = getCuratedVoices(voices).filter(
+    (v) =>
+      (v.lang ?? '').toLowerCase().startsWith('en') &&
+      v.localService !== false &&
+      !isNoveltyVoice(v)
   );
-  const pool = englishVoices.length > 0 ? englishVoices : voices;
   const validVoiceURIs = new Set(voices.map((v) => v.voiceURI));
 
   const next: Record<string, CharacterVoiceConfig> = { ...existing };
 
   characters.forEach((char, idx) => {
     const prev = next[char.name];
-    const hasValidVoice = prev?.voiceURI && validVoiceURIs.has(prev.voiceURI);
 
-    if (prev && (hasValidVoice || voices.length === 0)) {
-      return;
+    // Preserve explicit System Default ('') or valid selected voice
+    if (prev) {
+      if (prev.voiceURI === '') {
+        return;
+      }
+      if (voices.length === 0 || validVoiceURIs.has(prev.voiceURI)) {
+        return;
+      }
     }
 
-    const chosenVoice = pool.length > 0 ? pool[idx % pool.length] : undefined;
+    const chosenVoice =
+      reliableLocalEnglish.length > 0
+        ? reliableLocalEnglish[idx % reliableLocalEnglish.length]
+        : undefined;
+
     next[char.name] = {
-      voiceURI: chosenVoice?.voiceURI ?? prev?.voiceURI ?? '',
+      voiceURI: chosenVoice?.voiceURI ?? '',
       pitch: prev?.pitch ?? PITCH_OFFSETS[idx % PITCH_OFFSETS.length],
       rate: prev?.rate ?? 1.0,
     };
@@ -136,25 +233,49 @@ export function splitSpeechChunks(text: string, maxLength = 200): string[] {
   return chunks;
 }
 
+interface UtteranceAttemptResult {
+  outcome: SpeakOutcome;
+  failed?: boolean;
+  errorCode?: string;
+}
+
 export class SpeechController {
   private generation = 0;
-  private fallbackTimer: number | null = null;
-  private fallbackResolver: ((outcome: SpeakOutcome) => void) | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private activeTimers = new Set<number>();
+  private pendingResolvers = new Set<() => void>();
 
-  public cancel(): void {
+  private trackTimeout(fn: () => void, ms: number): number {
+    const id = window.setTimeout(() => {
+      this.activeTimers.delete(id);
+      fn();
+    }, ms);
+    this.activeTimers.add(id);
+    return id;
+  }
+
+  private clearTimeoutTracked(id: number | null): void {
+    if (id === null) return;
+    window.clearTimeout(id);
+    this.activeTimers.delete(id);
+  }
+
+  private cancelInternal(cancelBrowserSynth: boolean): void {
     this.generation += 1;
+    this.activeUtterance = null;
 
-    if (this.fallbackTimer !== null) {
-      window.clearTimeout(this.fallbackTimer);
-      this.fallbackTimer = null;
+    for (const timerId of this.activeTimers) {
+      window.clearTimeout(timerId);
     }
-    if (this.fallbackResolver) {
-      const resolve = this.fallbackResolver;
-      this.fallbackResolver = null;
-      resolve('cancelled');
+    this.activeTimers.clear();
+
+    const resolvers = Array.from(this.pendingResolvers);
+    this.pendingResolvers.clear();
+    for (const resolve of resolvers) {
+      resolve();
     }
 
-    if (isSpeechSupported()) {
+    if (cancelBrowserSynth && isSpeechSupported()) {
       try {
         window.speechSynthesis.cancel();
       } catch {
@@ -163,42 +284,86 @@ export class SpeechController {
     }
   }
 
+  public cancel(): void {
+    const shouldCancelSynth =
+      isSpeechSupported() &&
+      (Boolean(this.activeUtterance) ||
+        window.speechSynthesis.speaking ||
+        window.speechSynthesis.pending);
+    this.cancelInternal(shouldCancelSynth);
+  }
+
+  private waitCancelCooldown(ms: number, expectedGen: number): Promise<boolean> {
+    if (expectedGen !== this.generation) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let timerId: number | null = null;
+      const done = () => {
+        this.pendingResolvers.delete(done);
+        this.clearTimeoutTracked(timerId);
+        resolve(expectedGen === this.generation);
+      };
+      this.pendingResolvers.add(done);
+      timerId = this.trackTimeout(done, ms);
+    });
+  }
+
+  private waitTimedFallback(
+    text: string,
+    rate: number,
+    expectedGen: number
+  ): Promise<SpeakOutcome> {
+    if (expectedGen !== this.generation) return Promise.resolve('cancelled');
+    const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+    const safeRate = Math.max(0.5, rate);
+    const durationMs = Math.round(
+      Math.max(850, Math.min(3400, wordCount * 220)) / safeRate
+    );
+
+    return new Promise<SpeakOutcome>((resolve) => {
+      let timerId: number | null = null;
+      const done = () => {
+        this.pendingResolvers.delete(done);
+        this.clearTimeoutTracked(timerId);
+        resolve(expectedGen === this.generation ? 'completed' : 'cancelled');
+      };
+      this.pendingResolvers.add(done);
+      timerId = this.trackTimeout(done, durationMs);
+    });
+  }
+
   public async speak(
     text: string,
     options: SpeakOptions = {}
   ): Promise<SpeakOutcome> {
-    this.cancel();
-    const myGen = this.generation;
     const chunks = splitSpeechChunks(text);
+    const synthAvailable = isSpeechSupported();
+    const wasActive =
+      Boolean(this.activeUtterance) ||
+      this.activeTimers.size > 0 ||
+      (synthAvailable &&
+        (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+
+    this.cancelInternal(wasActive && synthAvailable);
+    const myGen = this.generation;
+
     if (chunks.length === 0) {
       return 'completed';
     }
 
-    const voices = getAvailableVoices();
-    const useNativeSpeech = isSpeechSupported() && voices.length > 0;
-
-    if (!useNativeSpeech) {
-      // Timed fallback when browser has no TTS voices (e.g., muted Linux/headless)
-      const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
-      const rate = Math.max(0.5, options.rate ?? 1);
-      const durationMs = Math.round(
-        Math.max(850, Math.min(3400, wordCount * 220)) / rate
+    if (!synthAvailable) {
+      options.onNotice?.(
+        'Browser speech synthesis is unavailable — using timed cue stepping.'
       );
-
-      return new Promise<SpeakOutcome>((resolve) => {
-        this.fallbackResolver = resolve;
-        this.fallbackTimer = window.setTimeout(() => {
-          this.fallbackTimer = null;
-          this.fallbackResolver = null;
-          if (myGen !== this.generation) {
-            resolve('cancelled');
-          } else {
-            resolve('completed');
-          }
-        }, durationMs);
-      });
+      return this.waitTimedFallback(text, options.rate ?? 1, myGen);
     }
 
+    // Only wait after cancel() when interrupting active playback; keep idle clicks synchronous
+    if (wasActive) {
+      const stillValid = await this.waitCancelCooldown(60, myGen);
+      if (!stillValid) return 'cancelled';
+    }
+
+    const voices = getAvailableVoices();
     const matchedVoice = options.voiceURI
       ? voices.find((v) => v.voiceURI === options.voiceURI)
       : undefined;
@@ -208,16 +373,59 @@ export class SpeechController {
         return 'cancelled';
       }
 
-      const outcome = await this.speakSingleUtterance(
+      let attempt = await this.speakSingleUtterance(
         chunk,
         matchedVoice,
         options.pitch ?? 1,
         options.rate ?? 1,
-        myGen
+        myGen,
+        options.onNotice
       );
 
-      if (outcome === 'cancelled' || myGen !== this.generation) {
+      if (attempt.outcome === 'cancelled' || myGen !== this.generation) {
         return 'cancelled';
+      }
+
+      // If a custom/selected voice failed, retry cleanly once with OS Default Voice
+      if (attempt.failed && matchedVoice) {
+        try {
+          if (
+            window.speechSynthesis.speaking ||
+            window.speechSynthesis.pending
+          ) {
+            window.speechSynthesis.cancel();
+            const stillValid = await this.waitCancelCooldown(60, myGen);
+            if (!stillValid) return 'cancelled';
+          }
+        } catch {
+          // Ignore cancel error
+        }
+
+        attempt = await this.speakSingleUtterance(
+          chunk,
+          undefined,
+          1.0,
+          options.rate ?? 1,
+          myGen,
+          options.onNotice
+        );
+
+        if (attempt.outcome === 'cancelled' || myGen !== this.generation) {
+          return 'cancelled';
+        }
+      }
+
+      if (attempt.failed) {
+        if (attempt.errorCode === 'not-allowed') {
+          options.onNotice?.(
+            'Browser blocked speech audio — click Rehearse or Test Voice to enable sound.'
+          );
+        } else {
+          options.onNotice?.(
+            'No browser speech audio detected — check system volume or select another voice in Voices & Settings.'
+          );
+        }
+        return this.waitTimedFallback(chunk, options.rate ?? 1, myGen);
       }
     }
 
@@ -229,11 +437,12 @@ export class SpeechController {
     voice: SpeechSynthesisVoice | undefined,
     pitch: number,
     rate: number,
-    expectedGen: number
-  ): Promise<SpeakOutcome> {
+    expectedGen: number,
+    onNotice?: (notice: string | null) => void
+  ): Promise<UtteranceAttemptResult> {
     return new Promise((resolve) => {
       if (expectedGen !== this.generation) {
-        resolve('cancelled');
+        resolve({ outcome: 'cancelled' });
         return;
       }
 
@@ -241,29 +450,124 @@ export class SpeechController {
       if (voice) {
         utterance.voice = voice;
       }
-      utterance.pitch = Math.min(2, Math.max(0.5, pitch));
+      utterance.lang = voice?.lang || 'en-US';
+      utterance.volume = 1;
       utterance.rate = Math.min(2, Math.max(0.5, rate));
+      utterance.pitch =
+        voice && voice.localService === false
+          ? 1
+          : Math.min(2, Math.max(0.5, pitch));
 
       let settled = false;
-      const settle = (outcome: SpeakOutcome) => {
-        if (settled) return;
-        settled = true;
-        resolve(expectedGen !== this.generation ? 'cancelled' : outcome);
+      let started = false;
+      let startWatchdog: number | null = null;
+      let durationWatchdog: number | null = null;
+
+      const cleanupWatchdogs = () => {
+        this.clearTimeoutTracked(startWatchdog);
+        this.clearTimeoutTracked(durationWatchdog);
+        startWatchdog = null;
+        durationWatchdog = null;
+        this.pendingResolvers.delete(forceCancel);
       };
 
-      utterance.onend = () => settle('completed');
-      utterance.onerror = (event) => {
-        if (event.error === 'interrupted' || event.error === 'canceled') {
-          settle('cancelled');
+      const settle = (result: UtteranceAttemptResult) => {
+        if (settled) return;
+        settled = true;
+        cleanupWatchdogs();
+        if (this.activeUtterance === utterance) {
+          this.activeUtterance = null;
+        }
+        if (expectedGen !== this.generation) {
+          resolve({ outcome: 'cancelled' });
         } else {
-          settle('completed');
+          resolve(result);
         }
       };
 
+      const forceCancel = () => settle({ outcome: 'cancelled' });
+      this.pendingResolvers.add(forceCancel);
+
+      const armDurationWatchdog = () => {
+        if (durationWatchdog !== null) return;
+        const maxDurationMs = Math.max(
+          12000,
+          Math.round((chunk.length * 180) / utterance.rate)
+        );
+        durationWatchdog = this.trackTimeout(() => {
+          settle({ outcome: 'completed' });
+        }, maxDurationMs);
+      };
+
+      utterance.onstart = () => {
+        if (settled || expectedGen !== this.generation) return;
+        started = true;
+        this.clearTimeoutTracked(startWatchdog);
+        startWatchdog = null;
+        onNotice?.(null);
+        armDurationWatchdog();
+      };
+
+      utterance.onend = () => {
+        settle({ outcome: 'completed' });
+      };
+
+      utterance.onerror = (event) => {
+        const errCode = event?.error || 'synthesis-failed';
+        if (
+          expectedGen !== this.generation ||
+          errCode === 'interrupted' ||
+          errCode === 'canceled'
+        ) {
+          settle({ outcome: 'cancelled' });
+        } else {
+          settle({ outcome: 'completed', failed: true, errorCode: errCode });
+        }
+      };
+
+      // Guard against silent/hung speech engines that never emit onstart/onerror
+      startWatchdog = this.trackTimeout(() => {
+        if (settled || expectedGen !== this.generation) return;
+        let synthSpeaking = false;
+        try {
+          synthSpeaking = window.speechSynthesis.speaking;
+        } catch {
+          synthSpeaking = false;
+        }
+
+        if (started || synthSpeaking) {
+          started = true;
+          onNotice?.(null);
+          armDurationWatchdog();
+          return;
+        }
+
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore cancel error
+        }
+        settle({
+          outcome: 'completed',
+          failed: true,
+          errorCode: 'timeout-start',
+        });
+      }, 1800);
+
+      // Hold a reference until settled so Chromium/Safari don't GC mid-utterance
+      this.activeUtterance = utterance;
+
       try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
         window.speechSynthesis.speak(utterance);
       } catch {
-        settle('completed');
+        settle({
+          outcome: 'completed',
+          failed: true,
+          errorCode: 'speak-threw',
+        });
       }
     });
   }
