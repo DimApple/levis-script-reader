@@ -1178,6 +1178,46 @@ textarea:focus-visible {
   color: var(--ink-secondary);
 }
 
+.engine-switcher {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.engine-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-elevated);
+  text-align: left;
+  transition: border-color 130ms ease, background-color 130ms ease;
+}
+
+.engine-option:hover {
+  border-color: var(--border-strong);
+}
+
+.engine-option.is-active {
+  border-color: var(--role-accent);
+  background-color: var(--role-tint);
+}
+
+.engine-option-title {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.engine-option-desc {
+  font-size: 0.72rem;
+  line-height: 1.38;
+  color: var(--ink-secondary);
+}
+
 .voice-card {
   display: flex;
   flex-direction: column;

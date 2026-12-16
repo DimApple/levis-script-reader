@@ -5,12 +5,13 @@ import {
   Play,
   SkipBack,
   SkipForward,
+  Sparkles,
   Square,
   Volume2,
   X,
 } from 'lucide-react';
 import type { RehearsalStatus } from '../hooks/useRehearsalEngine';
-import type { HideMode, Scene, ScriptBlock } from '../types/script';
+import type { HideMode, Scene, ScriptBlock, TtsEngine } from '../types/script';
 
 interface RehearsalDockProps {
   status: RehearsalStatus;
@@ -19,6 +20,8 @@ interface RehearsalDockProps {
   hideMode: HideMode;
   isPeeking: boolean;
   audioNotice?: string | null;
+  ttsProgress?: string | null;
+  activeEngine: TtsEngine;
   globalRate: number;
   filteredScene: Scene | null;
   onTogglePlayPause: () => void;
@@ -29,6 +32,7 @@ interface RehearsalDockProps {
   onHearMyLine: () => void;
   onChangeGlobalRate: (rate: number) => void;
   onClearSceneFilter: () => void;
+  onSwitchToKokoro: () => void;
 }
 
 export function RehearsalDock({
@@ -38,6 +42,8 @@ export function RehearsalDock({
   hideMode,
   isPeeking,
   audioNotice,
+  ttsProgress,
+  activeEngine,
   globalRate,
   filteredScene,
   onTogglePlayPause,
@@ -48,6 +54,7 @@ export function RehearsalDock({
   onHearMyLine,
   onChangeGlobalRate,
   onClearSceneFilter,
+  onSwitchToKokoro,
 }: RehearsalDockProps) {
   const dotClass =
     status === 'speaking'
@@ -58,24 +65,28 @@ export function RehearsalDock({
           ? 'is-paused'
           : '';
 
+  const engineLabel = activeEngine === 'kokoro' ? 'AI Voices' : 'Browser Voices';
+
   let primaryLabel = 'Ready to Rehearse';
   let subLabel = selectedCharacter
-    ? `Role: ${selectedCharacter} · Space to start`
-    : 'Reader Mode · Space to read aloud';
+    ? `Role: ${selectedCharacter} · ${engineLabel}`
+    : `Reader Mode · ${engineLabel}`;
 
   if (status === 'speaking') {
     primaryLabel = activeBlock?.character
       ? `Speaking: ${activeBlock.character}`
       : 'Reading Direction';
-    subLabel = audioNotice || 'Partner cue playing';
+    subLabel = ttsProgress || audioNotice || 'Partner cue playing';
   } else if (status === 'waiting_for_user') {
     primaryLabel = `Your Line: ${selectedCharacter ?? 'Cue'}`;
-    subLabel = audioNotice || 'Press Space or Next when ready';
+    subLabel = ttsProgress || audioNotice || 'Press Space or Next when ready';
   } else if (status === 'paused') {
     primaryLabel = 'Paused';
     subLabel = activeBlock?.character
       ? `Stopped on ${activeBlock.character}`
       : 'Press Space to resume';
+  } else if (ttsProgress) {
+    subLabel = ttsProgress;
   } else if (audioNotice) {
     subLabel = audioNotice;
   }
@@ -186,6 +197,19 @@ export function RehearsalDock({
               aria-label="Stop rehearsal"
             >
               <Square size={14} />
+            </button>
+          )}
+
+          {activeEngine === 'browser' && audioNotice && (
+            <button
+              id="dock-switch-kokoro-btn"
+              type="button"
+              className="btn btn-sm"
+              onClick={onSwitchToKokoro}
+              title="Switch to Built-in AI Voices"
+            >
+              <Sparkles size={13} />
+              <span>Use AI Voices</span>
             </button>
           )}
         </div>

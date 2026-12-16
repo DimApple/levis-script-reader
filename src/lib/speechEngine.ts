@@ -158,12 +158,30 @@ export function buildDefaultVoiceAssignments(
   voices: SpeechSynthesisVoice[],
   existing: Record<string, CharacterVoiceConfig> = {}
 ): Record<string, CharacterVoiceConfig> {
-  const reliableLocalEnglish = getCuratedVoices(voices).filter(
+  const curated = getCuratedVoices(voices);
+  const tier1LocalEnglish = curated.filter(
     (v) =>
       (v.lang ?? '').toLowerCase().startsWith('en') &&
       v.localService !== false &&
       !isNoveltyVoice(v)
   );
+  const tier2RemoteEnglish = curated.filter(
+    (v) =>
+      (v.lang ?? '').toLowerCase().startsWith('en') &&
+      v.localService === false &&
+      !isNoveltyVoice(v)
+  );
+  const tier3AnyNonNovelty = curated.filter((v) => !isNoveltyVoice(v));
+
+  const pool =
+    tier1LocalEnglish.length > 0
+      ? tier1LocalEnglish
+      : tier2RemoteEnglish.length > 0
+        ? tier2RemoteEnglish
+        : tier3AnyNonNovelty.length > 0
+          ? tier3AnyNonNovelty
+          : curated;
+
   const validVoiceURIs = new Set(voices.map((v) => v.voiceURI));
 
   const next: Record<string, CharacterVoiceConfig> = { ...existing };
@@ -171,7 +189,6 @@ export function buildDefaultVoiceAssignments(
   characters.forEach((char, idx) => {
     const prev = next[char.name];
 
-    // Preserve explicit System Default ('') or valid selected voice
     if (prev) {
       if (prev.voiceURI === '') {
         return;
@@ -181,15 +198,14 @@ export function buildDefaultVoiceAssignments(
       }
     }
 
-    const chosenVoice =
-      reliableLocalEnglish.length > 0
-        ? reliableLocalEnglish[idx % reliableLocalEnglish.length]
-        : undefined;
+    const chosenVoice = pool.length > 0 ? pool[idx % pool.length] : undefined;
 
     next[char.name] = {
+      ...prev,
       voiceURI: chosenVoice?.voiceURI ?? '',
       pitch: prev?.pitch ?? PITCH_OFFSETS[idx % PITCH_OFFSETS.length],
       rate: prev?.rate ?? 1.0,
+      kokoroVoiceId: prev?.kokoroVoiceId,
     };
   });
 
@@ -386,32 +402,38 @@ export class SpeechController {
         return 'cancelled';
       }
 
-      // If a custom/selected voice failed, retry cleanly once with OS Default Voice
-      if (attempt.failed && matchedVoice) {
-        try {
-          if (
-            window.speechSynthesis.speaking ||
-            window.speechSynthesis.pending
-          ) {
-            window.speechSynthesis.cancel();
-            const stillValid = await this.waitCancelCooldown(60, myGen);
-            if (!stillValid) return 'cancelled';
+      // Retry with fallback voice if the primary attempt failed
+      if (attempt.failed) {
+        const fallbackVoice = matchedVoice
+          ? undefined
+          : getCuratedVoices(voices)[0];
+
+        if (matchedVoice || fallbackVoice) {
+          try {
+            if (
+              window.speechSynthesis.speaking ||
+              window.speechSynthesis.pending
+            ) {
+              window.speechSynthesis.cancel();
+              const stillValid = await this.waitCancelCooldown(60, myGen);
+              if (!stillValid) return 'cancelled';
+            }
+          } catch {
+            // Ignore cancel error
           }
-        } catch {
-          // Ignore cancel error
-        }
 
-        attempt = await this.speakSingleUtterance(
-          chunk,
-          undefined,
-          1.0,
-          options.rate ?? 1,
-          myGen,
-          options.onNotice
-        );
+          attempt = await this.speakSingleUtterance(
+            chunk,
+            fallbackVoice,
+            1.0,
+            options.rate ?? 1,
+            myGen,
+            options.onNotice
+          );
 
-        if (attempt.outcome === 'cancelled' || myGen !== this.generation) {
-          return 'cancelled';
+          if (attempt.outcome === 'cancelled' || myGen !== this.generation) {
+            return 'cancelled';
+          }
         }
       }
 
@@ -422,7 +444,7 @@ export class SpeechController {
           );
         } else {
           options.onNotice?.(
-            'No browser speech audio detected — check system volume or select another voice in Voices & Settings.'
+            'No system speech voice responded — switch to Built-in AI Voices or pick another voice.'
           );
         }
         return this.waitTimedFallback(chunk, options.rate ?? 1, myGen);

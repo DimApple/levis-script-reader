@@ -6,6 +6,7 @@ import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { VoicesSettingsDrawer } from './components/VoicesSettingsDrawer';
 import { useRehearsalEngine } from './hooks/useRehearsalEngine';
+import { buildDefaultKokoroAssignments } from './lib/kokoroVoices';
 import {
   buildDefaultVoiceAssignments,
   getAvailableVoices,
@@ -16,11 +17,13 @@ import {
   createDefaultWorkspace,
   deleteScriptAndWorkspace,
   getSavedTheme,
+  getSavedTtsEnginePreference,
   loadAppSnapshot,
   saveScript,
   saveWorkspace,
   setSavedActiveScriptId,
   setSavedTheme,
+  setSavedTtsEnginePreference,
 } from './lib/storage';
 import type {
   CharacterVoiceConfig,
@@ -30,6 +33,8 @@ import type {
   ScriptDocument,
   ScriptNote,
   ScriptWorkspaceState,
+  TtsEngine,
+  TtsEnginePreference,
 } from './types/script';
 
 const HIDE_CYCLE: HideMode[] = ['off', 'blur', 'first_words', 'blank'];
@@ -53,7 +58,12 @@ export function App() {
   const [activeScriptId, setActiveScriptId] = useState<string>('');
   const [isReady, setIsReady] = useState(false);
 
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() =>
+    getAvailableVoices()
+  );
+  const [ttsEnginePref, setTtsEnginePref] = useState<TtsEnginePreference>(() =>
+    getSavedTtsEnginePreference()
+  );
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getSavedTheme());
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth > 960 : true
@@ -144,13 +154,21 @@ export function App() {
     [scripts]
   );
 
+  const activeEngine: TtsEngine =
+    ttsEnginePref === 'auto'
+      ? voices.length > 0
+        ? 'browser'
+        : 'kokoro'
+      : ttsEnginePref;
+
   const effectiveVoiceConfigs = useMemo(() => {
     if (!activeScript || !activeWorkspace) return {};
-    return buildDefaultVoiceAssignments(
+    const withBrowser = buildDefaultVoiceAssignments(
       activeScript.characters,
       voices,
       activeWorkspace.voiceConfigs
     );
+    return buildDefaultKokoroAssignments(activeScript.characters, withBrowser);
   }, [activeScript, activeWorkspace, voices]);
 
   const handleCycleHideMode = useCallback(() => {
@@ -228,6 +246,7 @@ export function App() {
     script: fallbackScript,
     workspace: fallbackWorkspace,
     sceneFilterId,
+    activeEngine,
     isOverlayOpen: isVoicesOpen || isImportOpen,
     onCycleHideMode: handleCycleHideMode,
     onToggleBookmark: handleToggleBookmark,
@@ -494,6 +513,8 @@ export function App() {
         hideMode={activeWorkspace.hideMode}
         isPeeking={engine.isPeeking}
         audioNotice={engine.audioNotice}
+        ttsProgress={engine.ttsProgress}
+        activeEngine={activeEngine}
         globalRate={activeWorkspace.prefs.globalRate}
         filteredScene={filteredScene}
         onTogglePlayPause={engine.togglePlayPause}
@@ -504,6 +525,11 @@ export function App() {
         onHearMyLine={() => void engine.speakCurrentLineOnce()}
         onChangeGlobalRate={(rate) => handleUpdatePrefs({ globalRate: rate })}
         onClearSceneFilter={() => setSceneFilterId(null)}
+        onSwitchToKokoro={() => {
+          engine.stop();
+          setTtsEnginePref('kokoro');
+          setSavedTtsEnginePreference('kokoro');
+        }}
       />
 
       <VoicesSettingsDrawer
@@ -513,6 +539,12 @@ export function App() {
         voices={voices}
         voiceConfigs={effectiveVoiceConfigs}
         prefs={activeWorkspace.prefs}
+        activeEngine={activeEngine}
+        onChangeEngine={(nextEngine) => {
+          engine.stop();
+          setTtsEnginePref(nextEngine);
+          setSavedTtsEnginePreference(nextEngine);
+        }}
         onClose={() => setIsVoicesOpen(false)}
         onUpdateVoiceConfig={handleUpdateVoiceConfig}
         onResetVoices={handleResetVoices}

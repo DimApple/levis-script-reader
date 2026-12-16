@@ -3,6 +3,7 @@ import type {
   RehearsalPrefs,
   ScriptDocument,
   ScriptWorkspaceState,
+  TtsEnginePreference,
 } from '../types/script';
 
 const DB_NAME = 'levis-script-reader-db';
@@ -13,6 +14,7 @@ const STORE_WORKSPACES = 'workspaces';
 const ACTIVE_SCRIPT_KEY = 'levis-script-reader:active-script-id';
 const THEME_KEY = 'levis-script-reader:theme';
 const SEEDED_KEY = 'levis-script-reader:seeded-v1';
+const TTS_ENGINE_KEY = 'levis-script-reader:tts-engine';
 
 export const DEFAULT_REHEARSAL_PREFS: RehearsalPrefs = {
   pauseForMyLines: true,
@@ -279,6 +281,26 @@ export function getSavedTheme(): 'light' | 'dark' {
 export function setSavedTheme(theme: 'light' | 'dark'): void {
   try {
     localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getSavedTtsEnginePreference(): TtsEnginePreference {
+  try {
+    const val = localStorage.getItem(TTS_ENGINE_KEY);
+    if (val === 'browser' || val === 'kokoro' || val === 'auto') {
+      return val;
+    }
+    return 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function setSavedTtsEnginePreference(pref: TtsEnginePreference): void {
+  try {
+    localStorage.setItem(TTS_ENGINE_KEY, pref);
   } catch {
     // Ignore storage errors
   }

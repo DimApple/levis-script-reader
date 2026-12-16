@@ -52,10 +52,15 @@ export interface ScriptDocument {
 
 export type HideMode = 'off' | 'blur' | 'first_words' | 'blank';
 
+export type TtsEngine = 'browser' | 'kokoro';
+
+export type TtsEnginePreference = 'auto' | TtsEngine;
+
 export interface CharacterVoiceConfig {
   voiceURI: string;
   pitch: number;
   rate: number;
+  kokoroVoiceId?: string;
 }
 
 export interface RehearsalPrefs {

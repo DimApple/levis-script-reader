@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { kokoroPlayer } from '../lib/kokoroEngine';
 import { SpeechController } from '../lib/speechEngine';
 import type {
   RehearsalPrefs,
   ScriptBlock,
   ScriptDocument,
   ScriptWorkspaceState,
+  TtsEngine,
 } from '../types/script';
 
 export type RehearsalStatus = 'idle' | 'speaking' | 'waiting_for_user' | 'paused';
@@ -13,6 +15,7 @@ interface UseRehearsalEngineParams {
   script: ScriptDocument;
   workspace: ScriptWorkspaceState;
   sceneFilterId: string | null;
+  activeEngine: TtsEngine;
   isOverlayOpen: boolean;
   onCycleHideMode: () => void;
   onToggleBookmark: (blockIndex: number) => void;
@@ -54,6 +57,7 @@ export function useRehearsalEngine({
   script,
   workspace,
   sceneFilterId,
+  activeEngine,
   isOverlayOpen,
   onCycleHideMode,
   onToggleBookmark,
@@ -63,6 +67,7 @@ export function useRehearsalEngine({
   const [activeBlockIndex, setActiveBlockIndex] = useState<number | null>(null);
   const [isPeeking, setIsPeeking] = useState(false);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
+  const [ttsProgress, setTtsProgress] = useState<string | null>(null);
 
   const controllerRef = useRef<SpeechController | null>(null);
   const sessionTokenRef = useRef(0);
@@ -94,14 +99,22 @@ export function useRehearsalEngine({
   const scriptRef = useRef(script);
   const workspaceRef = useRef(workspace);
   const rehearsableRef = useRef(rehearsableIndices);
+  const activeEngineRef = useRef(activeEngine);
   const onRefreshVoicesRef = useRef(onRefreshVoices);
 
   useEffect(() => {
     scriptRef.current = script;
     workspaceRef.current = workspace;
     rehearsableRef.current = rehearsableIndices;
+    activeEngineRef.current = activeEngine;
     onRefreshVoicesRef.current = onRefreshVoices;
-  }, [onRefreshVoices, rehearsableIndices, script, workspace]);
+  }, [
+    activeEngine,
+    onRefreshVoices,
+    rehearsableIndices,
+    script,
+    workspace,
+  ]);
 
   const clearAutoAdvance = useCallback(() => {
     if (autoAdvanceTimerRef.current !== null) {
@@ -124,23 +137,62 @@ export function useRehearsalEngine({
     }
   }, []);
 
+  const cancelActiveAudio = useCallback(() => {
+    controllerRef.current?.cancel();
+    kokoroPlayer.cancel();
+    setTtsProgress(null);
+  }, []);
+
   const stop = useCallback(() => {
     sessionTokenRef.current += 1;
     clearAutoAdvance();
-    controllerRef.current?.cancel();
+    cancelActiveAudio();
     setStatus('idle');
     setActiveBlockIndex(null);
     setIsPeeking(false);
     setAudioNotice(null);
-  }, [clearAutoAdvance]);
+  }, [cancelActiveAudio, clearAutoAdvance]);
 
   // Cancel speech cleanly on script switch or unmount
   useEffect(() => {
     return () => {
       clearAutoAdvance();
       controllerRef.current?.cancel();
+      kokoroPlayer.cancel();
     };
   }, [clearAutoAdvance, script.id]);
+
+  const prefetchNextPartnerCue = useCallback((currentIndex: number) => {
+    if (activeEngineRef.current !== 'kokoro') return;
+    const list = rehearsableRef.current;
+    const blocks = scriptRef.current.blocks;
+    const ws = workspaceRef.current;
+
+    for (const idx of list) {
+      if (idx <= currentIndex) continue;
+      const candidate = blocks[idx];
+      if (!candidate) continue;
+      const isMine =
+        ws.selectedCharacter &&
+        candidate.type === 'dialogue' &&
+        candidate.character === ws.selectedCharacter;
+      if (isMine && ws.prefs.pauseForMyLines) continue;
+
+      const voiceCfg = candidate.character
+        ? ws.voiceConfigs[candidate.character]
+        : undefined;
+      const spokenText =
+        candidate.type === 'parenthetical'
+          ? candidate.text.replace(/^\(|\)$/g, '')
+          : candidate.text;
+      kokoroPlayer.prefetch(
+        spokenText,
+        voiceCfg?.kokoroVoiceId || 'af_heart',
+        (voiceCfg?.rate ?? 1) * ws.prefs.globalRate
+      );
+      break;
+    }
+  }, []);
 
   const processBlockRef = useRef<
     (blockIndex: number, sessionToken: number) => Promise<void>
@@ -158,6 +210,7 @@ export function useRehearsalEngine({
         setStatus('idle');
         setActiveBlockIndex(null);
         setIsPeeking(false);
+        setTtsProgress(null);
         return;
       }
 
@@ -169,8 +222,9 @@ export function useRehearsalEngine({
       const userTurn = isUserLine(block);
 
       if (userTurn && currentWorkspace.prefs.pauseForMyLines) {
-        controllerRef.current?.cancel();
+        cancelActiveAudio();
         setStatus('waiting_for_user');
+        prefetchNextPartnerCue(blockIndex);
 
         const delaySec = currentWorkspace.prefs.autoAdvanceDelaySec;
         if (delaySec > 0) {
@@ -199,16 +253,38 @@ export function useRehearsalEngine({
           ? block.text.replace(/^\(|\)$/g, '')
           : block.text;
 
-      const outcome = await getController().speak(spokenText, {
-        voiceURI: voiceCfg?.voiceURI,
-        pitch: voiceCfg?.pitch ?? 1,
-        rate: (voiceCfg?.rate ?? 1) * currentWorkspace.prefs.globalRate,
-        onNotice: (notice) => {
-          if (sessionToken === sessionTokenRef.current) {
-            setAudioNotice(notice);
-          }
-        },
-      });
+      const effectiveRate =
+        (voiceCfg?.rate ?? 1) * currentWorkspace.prefs.globalRate;
+
+      let outcome;
+      if (activeEngineRef.current === 'kokoro') {
+        prefetchNextPartnerCue(blockIndex);
+        outcome = await kokoroPlayer.speak(spokenText, {
+          voiceId: voiceCfg?.kokoroVoiceId || 'af_heart',
+          rate: effectiveRate,
+          onProgress: (progressText) => {
+            if (sessionToken === sessionTokenRef.current) {
+              setTtsProgress(progressText);
+            }
+          },
+          onNotice: (notice) => {
+            if (sessionToken === sessionTokenRef.current) {
+              setAudioNotice(notice);
+            }
+          },
+        });
+      } else {
+        outcome = await getController().speak(spokenText, {
+          voiceURI: voiceCfg?.voiceURI,
+          pitch: voiceCfg?.pitch ?? 1,
+          rate: effectiveRate,
+          onNotice: (notice) => {
+            if (sessionToken === sessionTokenRef.current) {
+              setAudioNotice(notice);
+            }
+          },
+        });
+      }
 
       if (outcome === 'cancelled' || sessionToken !== sessionTokenRef.current) {
         return;
@@ -222,9 +298,18 @@ export function useRehearsalEngine({
         setStatus('idle');
         setActiveBlockIndex(null);
         setIsPeeking(false);
+        setTtsProgress(null);
       }
     },
-    [clearAutoAdvance, getController, isUserLine, scrollToBlock, stop]
+    [
+      cancelActiveAudio,
+      clearAutoAdvance,
+      getController,
+      isUserLine,
+      prefetchNextPartnerCue,
+      scrollToBlock,
+      stop,
+    ]
   );
 
   useEffect(() => {
@@ -234,6 +319,7 @@ export function useRehearsalEngine({
   const start = useCallback(
     (fromBlockIndex = 0, overrideSceneId?: string | null) => {
       onRefreshVoicesRef.current?.();
+      kokoroPlayer.unlockAudio();
 
       const list =
         overrideSceneId !== undefined
@@ -261,6 +347,7 @@ export function useRehearsalEngine({
   );
 
   const nextCue = useCallback(() => {
+    kokoroPlayer.unlockAudio();
     const list = rehearsableRef.current;
     if (list.length === 0) return;
 
@@ -281,6 +368,7 @@ export function useRehearsalEngine({
   }, [activeBlockIndex, processBlockAt, start, stop]);
 
   const prevCue = useCallback(() => {
+    kokoroPlayer.unlockAudio();
     const list = rehearsableRef.current;
     if (list.length === 0) return;
 
@@ -304,6 +392,7 @@ export function useRehearsalEngine({
   }, [activeBlockIndex, processBlockAt, start]);
 
   const togglePlayPause = useCallback(() => {
+    kokoroPlayer.unlockAudio();
     if (status === 'idle') {
       start(0);
       return;
@@ -315,7 +404,7 @@ export function useRehearsalEngine({
     if (status === 'speaking') {
       sessionTokenRef.current += 1;
       clearAutoAdvance();
-      controllerRef.current?.cancel();
+      cancelActiveAudio();
       setStatus('paused');
       return;
     }
@@ -330,7 +419,15 @@ export function useRehearsalEngine({
         void processBlockAt(target, token);
       }
     }
-  }, [activeBlockIndex, clearAutoAdvance, nextCue, processBlockAt, start, status]);
+  }, [
+    activeBlockIndex,
+    cancelActiveAudio,
+    clearAutoAdvance,
+    nextCue,
+    processBlockAt,
+    start,
+    status,
+  ]);
 
   const speakCurrentLineOnce = useCallback(async () => {
     if (activeBlockIndex === null) return;
@@ -338,17 +435,29 @@ export function useRehearsalEngine({
     if (!block) return;
 
     onRefreshVoicesRef.current?.();
+    kokoroPlayer.unlockAudio();
     clearAutoAdvance();
     const voiceCfg = block.character
       ? workspaceRef.current.voiceConfigs[block.character]
       : undefined;
+    const effectiveRate =
+      (voiceCfg?.rate ?? 1) * workspaceRef.current.prefs.globalRate;
 
-    await getController().speak(block.text, {
-      voiceURI: voiceCfg?.voiceURI,
-      pitch: voiceCfg?.pitch ?? 1,
-      rate: (voiceCfg?.rate ?? 1) * workspaceRef.current.prefs.globalRate,
-      onNotice: setAudioNotice,
-    });
+    if (activeEngineRef.current === 'kokoro') {
+      await kokoroPlayer.speak(block.text, {
+        voiceId: voiceCfg?.kokoroVoiceId || 'af_heart',
+        rate: effectiveRate,
+        onProgress: setTtsProgress,
+        onNotice: setAudioNotice,
+      });
+    } else {
+      await getController().speak(block.text, {
+        voiceURI: voiceCfg?.voiceURI,
+        pitch: voiceCfg?.pitch ?? 1,
+        rate: effectiveRate,
+        onNotice: setAudioNotice,
+      });
+    }
   }, [activeBlockIndex, clearAutoAdvance, getController]);
 
   const togglePeek = useCallback(() => {
@@ -438,6 +547,7 @@ export function useRehearsalEngine({
     activeBlockIndex,
     isPeeking,
     audioNotice,
+    ttsProgress,
     rehearsableCount: rehearsableIndices.length,
     start,
     stop,

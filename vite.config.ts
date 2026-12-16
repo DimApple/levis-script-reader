@@ -5,6 +5,9 @@ import { defineConfig } from 'vite'
 export default defineConfig(({ command }) => ({
   base: command === 'build' ? '/levis-script-reader/' : '/',
   plugins: [react()],
+  worker: {
+    format: 'es',
+  },
   build: {
     outDir: 'docs',
     emptyOutDir: true,
