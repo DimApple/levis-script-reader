@@ -1,0 +1,83 @@
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-desk: #ece7dd;
+  --bg-chrome: rgba(247, 244, 238, 0.94);
+  --bg-sidebar: #f5f1e8;
+  --bg-sheet: #fcfbf7;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #ede8de;
+  --ink-primary: #1c1a17;
+  --ink-secondary: #5a544c;
+  --ink-muted: #8a8277;
+  --border-hairline: rgba(28, 26, 23, 0.11);
+  --border-strong: rgba(28, 26, 23, 0.22);
+
+  --role-accent: #b85d19;
+  --role-accent-hover: #9f4d11;
+  --role-tint: rgba(184, 93, 25, 0.065);
+  --role-tint-strong: rgba(184, 93, 25, 0.13);
+
+  --cue-active: #2e735b;
+  --cue-active-tint: rgba(46, 115, 91, 0.09);
+
+  --bookmark-brass: #c48214;
+  --note-tint: #fbf3dc;
+  --note-border: rgba(196, 130, 20, 0.36);
+  --danger: #b33a2e;
+  --danger-tint: rgba(179, 58, 46, 0.09);
+
+  --sheet-shadow:
+    0 1px 2px rgba(28, 26, 23, 0.05),
+    0 16px 40px -14px rgba(28, 26, 23, 0.13);
+  --dock-shadow:
+    0 10px 28px -6px rgba(28, 26, 23, 0.18),
+    0 0 0 1px rgba(28, 26, 23, 0.1);
+  --drawer-shadow: -12px 0 36px -10px rgba(28, 26, 23, 0.18);
+
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Instrument Serif', Georgia, serif;
+  --font-script: 'Courier Prime', 'Courier New', Courier, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-desk: #141311;
+  --bg-chrome: rgba(24, 23, 20, 0.94);
+  --bg-sidebar: #1a1815;
+  --bg-sheet: #1f1d1a;
+  --bg-elevated: #282520;
+  --bg-subtle: #2c2924;
+  --ink-primary: #efece6;
+  --ink-secondary: #b5afa4;
+  --ink-muted: #827c72;
+  --border-hairline: rgba(239, 236, 230, 0.1);
+  --border-strong: rgba(239, 236, 230, 0.22);
+
+  --role-accent: #e09f3e;
+  --role-accent-hover: #ebb359;
+  --role-tint: rgba(224, 159, 62, 0.1);
+  --role-tint-strong: rgba(224, 159, 62, 0.17);
+
+  --cue-active: #57a789;
+  --cue-active-tint: rgba(87, 167, 137, 0.13);
+
+  --bookmark-brass: #e0a93e;
+  --note-tint: rgba(224, 169, 62, 0.1);
+  --note-border: rgba(224, 169, 62, 0.34);
+  --danger: #e26d60;
+  --danger-tint: rgba(226, 109, 96, 0.12);
+
+  --sheet-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.28),
+    0 20px 48px -12px rgba(0, 0, 0, 0.58);
+  --dock-shadow:
+    0 12px 34px -6px rgba(0, 0, 0, 0.62),
+    0 0 0 1px rgba(239, 236, 230, 0.11);
+  --drawer-shadow: -14px 0 42px -10px rgba(0, 0, 0, 0.55);
+}
